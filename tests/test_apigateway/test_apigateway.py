@@ -1,4 +1,5 @@
 import json
+from uuid import uuid4
 
 import boto3
 import pytest
@@ -129,6 +130,7 @@ def test_update_rest_api_operation_add_remove():
 
 
 @mock_aws
+@pytest.mark.requires_clean_slate
 def test_list_and_delete_apis():
     client = boto3.client("apigateway", region_name="us-west-2")
 
@@ -1316,11 +1318,8 @@ def test_put_integration_validation():
             == "AWS ARN for integration must contain path or action"
         )
 
-
-@mock_aws
-def test_create_domain_names():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     test_certificate_name = "test.certificate"
     test_certificate_private_key = "testPrivateKey"
     # success case with valid params
@@ -1331,6 +1330,12 @@ def test_create_domain_names():
     )
     assert response["domainName"] == domain_name
     assert response["certificateName"] == test_certificate_name
+    assert response["domainNameStatus"] == "AVAILABLE"
+
+
+@mock_aws
+def test_create_empty_domain_name():
+    client = boto3.client("apigateway", region_name="us-west-2")
     # without domain name it should throw BadRequestException
     with pytest.raises(ClientError) as ex:
         client.create_domain_name(domainName="")
@@ -1340,31 +1345,34 @@ def test_create_domain_names():
 
 
 @mock_aws
-def test_get_domain_names():
+@pytest.mark.requires_clean_slate
+def test_get_empty_domain_names():
     client = boto3.client("apigateway", region_name="us-west-2")
     # without any domain names already present
     result = client.get_domain_names()
     assert result["items"] == []
-    domain_name = "testDomain"
-    test_certificate_name = "test.certificate"
-    response = client.create_domain_name(
-        domainName=domain_name, certificateName=test_certificate_name
-    )
 
-    assert response["domainName"] == domain_name
-    assert response["certificateName"] == test_certificate_name
-    assert response["domainNameStatus"] == "AVAILABLE"
+
+@mock_aws
+def test_get_domain_names():
+    client = boto3.client("apigateway", region_name="us-west-2")
+
+    domain_name = str(uuid4())
+    test_cert_name = "test.certificate"
+    client.create_domain_name(domainName=domain_name, certificateName=test_cert_name)
+
     # after adding a new domain name
-    result = client.get_domain_names()
-    assert result["items"][0]["domainName"] == domain_name
-    assert result["items"][0]["certificateName"] == test_certificate_name
-    assert result["items"][0]["domainNameStatus"] == "AVAILABLE"
+    domains = client.get_domain_names()["items"]
+    created_domains = [d for d in domains if d["domainName"] == domain_name]
+    assert created_domains[0]["domainName"] == domain_name
+    assert created_domains[0]["certificateName"] == test_cert_name
+    assert created_domains[0]["domainNameStatus"] == "AVAILABLE"
 
 
 @mock_aws
 def test_get_domain_name():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     # adding a domain name
     client.create_domain_name(domainName=domain_name)
     # retrieving the data of added domain name.
@@ -1516,7 +1524,7 @@ def test_api_key_value_min_length():
     client = boto3.client("apigateway", region_name=region_name)
 
     apikey_value = "12345"
-    apikey_name = "TESTKEY1"
+    apikey_name = str(uuid4())
     payload = {"value": apikey_value, "name": apikey_name}
 
     with pytest.raises(ClientError) as e:
@@ -1536,8 +1544,8 @@ def test_get_api_key_include_value():
     region_name = "us-west-2"
     client = boto3.client("apigateway", region_name=region_name)
 
-    apikey_value = "01234567890123456789"
-    apikey_name = "TESTKEY1"
+    apikey_value = str(uuid4())
+    apikey_name = str(uuid4())
     payload = {"value": apikey_value, "name": apikey_name}
 
     response = client.create_api_key(**payload)
@@ -1564,15 +1572,21 @@ def test_get_api_keys():
     region_name = "us-west-2"
     client = boto3.client("apigateway", region_name=region_name)
 
-    payload = {"value": "aaaaaaaaaaaaaaaaaaaa", "name": "TESTKEY1"}
+    prefix = "PRE:"
+    suffix = ":POST"
+    name1 = prefix + str(uuid4()) + suffix
+    payload = {"value": str(uuid4()), "name": name1}
 
-    payload2 = {"value": "aaaaaaaacccaaaaaaaaa", "name": "TESTKEY2"}
+    name2 = prefix + str(uuid4()) + suffix
+    payload2 = {"value": str(uuid4()), "name": name2}
 
     client.create_api_key(**payload)
     client.create_api_key(**payload2)
 
     keys = client.get_api_keys()["items"]
-    assert len(keys) == 2
+    names = {k["name"] for k in keys}
+    assert name1 in names
+    assert name2 in names
     for api_key in keys:
         assert "value" not in api_key
 
@@ -1582,26 +1596,28 @@ def test_get_api_keys():
     assert payload2 in short_keys
 
     keys = client.get_api_keys(includeValues=False)["items"]
-    assert len(keys) == 2
     for api_key in keys:
         assert "value" not in api_key
 
     # Query By Name
-    keys = client.get_api_keys(nameQuery="TESTKEY1")["items"]
-    assert [key["name"] for key in keys] == ["TESTKEY1"]
+    keys = [key["name"] for key in client.get_api_keys(nameQuery=name1)["items"]]
+    assert name1 in keys
+    assert name2 not in keys
 
-    keys = client.get_api_keys(nameQuery="TESTKEY2")["items"]
-    assert [key["name"] for key in keys] == ["TESTKEY2"]
+    keys = [key["name"] for key in client.get_api_keys(nameQuery=name2)["items"]]
+    assert name1 not in keys
+    assert name2 in keys
 
     # assert that passing only a prefix works
-    keys = client.get_api_keys(nameQuery="TESTKEY")["items"]
-    assert [key["name"] for key in keys] == ["TESTKEY1", "TESTKEY2"]
+    keys = [key["name"] for key in client.get_api_keys(nameQuery=prefix)["items"]]
+    assert name1 in keys
+    assert name2 in keys
 
-    keys = client.get_api_keys(nameQuery="TESTKEY3")["items"]
+    keys = client.get_api_keys(nameQuery=str(uuid4()))["items"]
     assert keys == []
 
     # assert that suffix of a name does not work
-    keys = client.get_api_keys(nameQuery="KEY2")["items"]
+    keys = client.get_api_keys(nameQuery=suffix)["items"]
     assert keys == []
 
 
@@ -1610,8 +1626,8 @@ def test_create_api_key():
     region_name = "us-west-2"
     client = boto3.client("apigateway", region_name=region_name)
 
-    apikey_value = "01234567890123456789"
-    apikey_name = "TESTKEY1"
+    apikey_value = str(uuid4())
+    apikey_name = str(uuid4())
     payload = {"value": apikey_value, "name": apikey_name}
 
     response = client.create_api_key(**payload)
@@ -1621,8 +1637,10 @@ def test_create_api_key():
     assert response["enabled"] is False
     assert response["stageKeys"] == []
 
-    response = client.get_api_keys()
-    assert len(response["items"]) == 1
+    keys = client.get_api_keys()["items"]
+    my_keys = [key for key in keys if key["name"] == apikey_name]
+    assert len(my_keys) == 1
+    assert my_keys[0]["id"] == response["id"]
 
 
 @mock_aws
@@ -1630,8 +1648,8 @@ def test_create_api_key_twice():
     region_name = "us-west-2"
     client = boto3.client("apigateway", region_name=region_name)
 
-    apikey_value = "01234567890123456789"
-    apikey_name = "TESTKEY1"
+    apikey_value = str(uuid4())
+    apikey_name = str(uuid4())
     payload = {"value": apikey_value, "name": apikey_name}
 
     client.create_api_key(**payload)
@@ -1641,22 +1659,30 @@ def test_create_api_key_twice():
 
 
 @mock_aws
-def test_api_keys():
+@pytest.mark.requires_clean_slate
+def test_empty_api_keys():
     region_name = "us-west-2"
     client = boto3.client("apigateway", region_name=region_name)
+
     response = client.get_api_keys()
     assert len(response["items"]) == 0
 
-    apikey_value = "01234567890123456789"
-    apikey_name = "TESTKEY1"
+
+@mock_aws
+def test_api_keys():
+    region_name = "us-west-2"
+    client = boto3.client("apigateway", region_name=region_name)
+
+    apikey_value = str(uuid4())
+    apikey_name = str(uuid4())
     payload = {
         "value": apikey_value,
         "name": apikey_name,
         "tags": {"tag1": "test_tag1", "tag2": "1"},
     }
     response = client.create_api_key(**payload)
-    apikey_id = response["id"]
-    apikey = client.get_api_key(apiKey=response["id"], includeValue=True)
+    apikey_id1 = response["id"]
+    apikey = client.get_api_key(apiKey=apikey_id1, includeValue=True)
     assert apikey["name"] == apikey_name
     assert apikey["value"] == apikey_value
     assert apikey["tags"]["tag1"] == "test_tag1"
@@ -1668,40 +1694,51 @@ def test_api_keys():
         {"op": "replace", "path": "/description", "value": "APIKEY UPDATE TEST"},
         {"op": "replace", "path": "/enabled", "value": "false"},
     ]
-    response = client.update_api_key(apiKey=apikey_id, patchOperations=patch_operations)
+    response = client.update_api_key(
+        apiKey=apikey_id1, patchOperations=patch_operations
+    )
     assert response["name"] == "TESTKEY3_CHANGE"
     assert response["customerId"] == "12345"
     assert response["description"] == "APIKEY UPDATE TEST"
     assert response["enabled"] is False
 
-    updated_api_key = client.get_api_key(apiKey=apikey_id)
+    updated_api_key = client.get_api_key(apiKey=apikey_id1)
     assert updated_api_key["name"] == "TESTKEY3_CHANGE"
     assert updated_api_key["customerId"] == "12345"
     assert updated_api_key["description"] == "APIKEY UPDATE TEST"
     assert updated_api_key["enabled"] is False
 
-    response = client.get_api_keys()
-    assert len(response["items"]) == 1
+    items = client.get_api_keys()["items"]
+    assert apikey_id1 in {i["id"] for i in items}
 
     payload = {"name": apikey_name}
-    client.create_api_key(**payload)
+    apikey_id2 = client.create_api_key(**payload)["id"]
 
-    response = client.get_api_keys()
-    assert len(response["items"]) == 2
+    items = client.get_api_keys()["items"]
+    assert apikey_id1 in {i["id"] for i in items}
+    assert apikey_id2 in {i["id"] for i in items}
 
-    response = client.delete_api_key(apiKey=apikey_id)
+    response = client.delete_api_key(apiKey=apikey_id1)
     assert response["ResponseMetadata"]["HTTPStatusCode"] == 202
 
-    response = client.get_api_keys()
-    assert len(response["items"]) == 1
+    items = client.get_api_keys()["items"]
+    assert apikey_id1 not in {i["id"] for i in items}
+    assert apikey_id2 in {i["id"] for i in items}
 
 
 @mock_aws
-def test_usage_plans():
+@pytest.mark.requires_clean_slate
+def test_empty_usage_plans():
     region_name = "us-west-2"
     client = boto3.client("apigateway", region_name=region_name)
     response = client.get_usage_plans()
     assert len(response["items"]) == 0
+
+
+@mock_aws
+def test_unknown_usage_plans():
+    region_name = "us-west-2"
+    client = boto3.client("apigateway", region_name=region_name)
 
     # # Try to get info about a non existing usage
     with pytest.raises(ClientError) as ex:
@@ -1709,10 +1746,17 @@ def test_usage_plans():
     assert ex.value.response["Error"]["Code"] == "NotFoundException"
     assert ex.value.response["Error"]["Message"] == "Invalid Usage Plan ID specified"
 
+
+@mock_aws
+def test_usage_plans():
+    region_name = "us-west-2"
+    client = boto3.client("apigateway", region_name=region_name)
+
     usage_plan_name = "TEST-PLAN"
     payload = {"name": usage_plan_name}
     response = client.create_usage_plan(**payload)
-    usage_plan = client.get_usage_plan(usagePlanId=response["id"])
+    usage_plan_id1 = response["id"]
+    usage_plan = client.get_usage_plan(usagePlanId=usage_plan_id1)
     assert usage_plan["name"] == usage_plan_name
     assert usage_plan["apiStages"] == []
 
@@ -1725,8 +1769,8 @@ def test_usage_plans():
         "tags": {"tag_key": "tag_value"},
     }
     response = client.create_usage_plan(**payload)
-    usage_plan_id = response["id"]
-    usage_plan = client.get_usage_plan(usagePlanId=usage_plan_id)
+    usage_plan_id2 = response["id"]
+    usage_plan = client.get_usage_plan(usagePlanId=usage_plan_id2)
 
     # The payload should remain unchanged
     for key, value in payload.items():
@@ -1738,13 +1782,15 @@ def test_usage_plans():
     # An Id should've been generated
     assert usage_plan["id"]
 
-    response = client.get_usage_plans()
-    assert len(response["items"]) == 2
+    plans_after_creation = {i["id"] for i in client.get_usage_plans()["items"]}
+    assert usage_plan_id1 in plans_after_creation
+    assert usage_plan_id2 in plans_after_creation
 
-    client.delete_usage_plan(usagePlanId=usage_plan_id)
+    client.delete_usage_plan(usagePlanId=usage_plan_id1)
 
-    response = client.get_usage_plans()
-    assert len(response["items"]) == 1
+    plans_after_deletion = {i["id"] for i in client.get_usage_plans()["items"]}
+    assert usage_plan_id1 not in plans_after_deletion
+    assert usage_plan_id2 in plans_after_deletion
 
 
 @mock_aws
@@ -1904,14 +1950,15 @@ def test_get_usage_plans_using_key_id():
 
     # Create 2 Usage Plans
     # one will be attached to an API Key, the other will remain unattached
-    attached_plan = client.create_usage_plan(name="Attached")
-    client.create_usage_plan(name="Unattached")
+    attached_name = str(uuid4())
+    attached_plan = client.create_usage_plan(name=attached_name)
+    unattached_name = str(uuid4())
+    client.create_usage_plan(name=unattached_name)
 
     # Create an API key
     # to attach to the usage plan
-    key_name = "test-api-key"
-    response = client.create_api_key(name=key_name)
-    key_id = response["id"]
+    key_name = str(uuid4())
+    key_id = client.create_api_key(name=key_name)["id"]
 
     # Create a Usage Plan Key
     # Attached the Usage Plan and API Key
@@ -1920,8 +1967,9 @@ def test_get_usage_plans_using_key_id():
     client.create_usage_plan_key(**payload)
 
     # All usage plans should be returned when keyId is not included
-    all_plans = client.get_usage_plans()
-    assert len(all_plans["items"]) == 2
+    all_plans = [plan["name"] for plan in client.get_usage_plans()["items"]]
+    assert attached_name in all_plans
+    assert unattached_name in all_plans
 
     # Only the usage plan attached to the given api key are included
     only_plans_with_key = client.get_usage_plans(keyId=key_id)
@@ -2046,7 +2094,7 @@ def test_delete_domain_name_unknown_domainname():
 @mock_aws
 def test_create_base_path_mapping():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     client.create_domain_name(
         domainName=domain_name,
         certificateName="test.certificate",
@@ -2088,7 +2136,7 @@ def test_create_base_path_mapping():
 @mock_aws
 def test_create_base_path_mapping_with_unknown_api():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     client.create_domain_name(
         domainName=domain_name,
         certificateName="test.certificate",
@@ -2106,7 +2154,7 @@ def test_create_base_path_mapping_with_unknown_api():
 @mock_aws
 def test_create_base_path_mapping_with_invalid_base_path():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     client.create_domain_name(
         domainName=domain_name,
         certificateName="test.certificate",
@@ -2137,7 +2185,7 @@ def test_create_base_path_mapping_with_invalid_base_path():
 @mock_aws
 def test_create_base_path_mapping_with_unknown_stage():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     client.create_domain_name(
         domainName=domain_name,
         certificateName="test.certificate",
@@ -2165,7 +2213,7 @@ def test_create_base_path_mapping_with_unknown_stage():
 @mock_aws
 def test_create_base_path_mapping_with_duplicate_base_path():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     client.create_domain_name(
         domainName=domain_name,
         certificateName="test.certificate",
@@ -2191,7 +2239,7 @@ def test_create_base_path_mapping_with_duplicate_base_path():
 @mock_aws
 def test_get_base_path_mappings():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     test_certificate_name = "test.certificate"
     client.create_domain_name(
         domainName=domain_name, certificateName=test_certificate_name
@@ -2246,7 +2294,7 @@ def test_get_base_path_mappings_with_unknown_domain():
 @mock_aws
 def test_get_base_path_mapping():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     test_certificate_name = "test.certificate"
     client.create_domain_name(
         domainName=domain_name, certificateName=test_certificate_name
@@ -2290,7 +2338,7 @@ def test_get_base_path_mapping_with_unknown_domain():
 @mock_aws
 def test_get_base_path_mapping_with_unknown_base_path():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     test_certificate_name = "test.certificate"
     client.create_domain_name(
         domainName=domain_name, certificateName=test_certificate_name
@@ -2316,7 +2364,7 @@ def test_get_base_path_mapping_with_unknown_base_path():
 @mock_aws
 def test_delete_base_path_mapping():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     test_certificate_name = "test.certificate"
     client.create_domain_name(
         domainName=domain_name, certificateName=test_certificate_name
@@ -2364,7 +2412,7 @@ def test_delete_base_path_mapping_with_unknown_domain():
 @mock_aws
 def test_delete_base_path_mapping_with_unknown_base_path():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     test_certificate_name = "test.certificate"
     client.create_domain_name(
         domainName=domain_name, certificateName=test_certificate_name
@@ -2390,7 +2438,7 @@ def test_delete_base_path_mapping_with_unknown_base_path():
 @mock_aws
 def test_update_path_mapping():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     test_certificate_name = "test.certificate"
     client.create_domain_name(
         domainName=domain_name, certificateName=test_certificate_name
@@ -2446,7 +2494,7 @@ def test_update_path_mapping_with_unknown_domain():
 @mock_aws
 def test_update_path_mapping_with_unknown_base_path():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     test_certificate_name = "test.certificate"
     client.create_domain_name(
         domainName=domain_name, certificateName=test_certificate_name
@@ -2474,7 +2522,7 @@ def test_update_path_mapping_with_unknown_base_path():
 @mock_aws
 def test_update_path_mapping_to_same_base_path():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     test_certificate_name = "test.certificate"
     client.create_domain_name(
         domainName=domain_name, certificateName=test_certificate_name
@@ -2517,7 +2565,7 @@ def test_update_path_mapping_to_same_base_path():
 @mock_aws
 def test_update_path_mapping_with_unknown_api():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     test_certificate_name = "test.certificate"
     client.create_domain_name(
         domainName=domain_name, certificateName=test_certificate_name
@@ -2549,7 +2597,7 @@ def test_update_path_mapping_with_unknown_api():
 @mock_aws
 def test_update_path_mapping_with_unknown_stage():
     client = boto3.client("apigateway", region_name="us-west-2")
-    domain_name = "testDomain"
+    domain_name = str(uuid4())
     test_certificate_name = "test.certificate"
     client.create_domain_name(
         domainName=domain_name, certificateName=test_certificate_name
@@ -2575,6 +2623,7 @@ def test_update_path_mapping_with_unknown_stage():
 
 
 @mock_aws
+@pytest.mark.requires_clean_slate
 def test_update_account():
     client = boto3.client("apigateway", region_name="eu-west-1")
 
@@ -2640,6 +2689,7 @@ def test_update_account_error():
 
 
 @mock_aws
+@pytest.mark.requires_clean_slate
 def test_get_account():
     client = boto3.client("apigateway", region_name="eu-west-1")
     account = client.get_account()

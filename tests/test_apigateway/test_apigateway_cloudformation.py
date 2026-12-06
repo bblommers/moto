@@ -1,4 +1,5 @@
 import json
+from uuid import uuid4
 
 import boto3
 import pytest
@@ -8,6 +9,7 @@ from moto import mock_aws
 template = """{
   "AWSTemplateFormatVersion": "2010-09-09",
   "Description": "The AWS CloudFormation template for this Serverless application",
+  "Parameters": {"Name": {"Type": "String"}},
   "Resources": {
     "ServerlessDeploymentBucket": {
       "Type": "AWS::S3::Bucket"
@@ -15,7 +17,7 @@ template = """{
     "HelloLogGroup": {
       "Type": "AWS::Logs::LogGroup",
       "Properties": {
-        "LogGroupName": "/aws/lambda/timeseries-service-dev-hello"
+        "LogGroupName": {"Fn::Join": ["/aws/lambda/", {"Ref": "Name"}]}
       }
     },
     "IamRoleLambdaExecution": {
@@ -58,9 +60,7 @@ template = """{
                     "logs:CreateLogStream"
                   ],
                   "Resource": [
-                    {
-                      "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/timeseries-service-dev-hello:*"
-                    }
+                    {"Fn::Join": ["/aws/lambda/", {"Ref": "Name"}]}
                   ]
                 },
                 {
@@ -70,7 +70,7 @@ template = """{
                   ],
                   "Resource": [
                     {
-                      "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/timeseries-service-dev-hello:*:*"
+                      "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${Name}:*:*"
                     }
                   ]
                 }
@@ -79,17 +79,7 @@ template = """{
           }
         ],
         "Path": "/",
-        "RoleName": {
-          "Fn::Join": [
-            "-",
-            [
-              "timeseries-service",
-              "dev",
-              "us-east-1",
-              "lambdaRole"
-            ]
-          ]
-        }
+        "RoleName": {"Fn::Sub": "${Name}-us-east-1-LambdaRole"}
       }
     },
     "HelloLambdaFunction": {
@@ -101,7 +91,7 @@ template = """{
           },
           "S3Key": "serverless/timeseries-service/dev/1542744572309-2018-11-20T20:09:32.309Z/timeseries-service.zip"
         },
-        "FunctionName": "timeseries-service-dev-hello",
+        "FunctionName": {"Ref": "Name"},
         "Handler": "handler.hello",
         "MemorySize": 1024,
         "Role": {
@@ -131,7 +121,7 @@ template = """{
     "ApiGatewayRestApi": {
       "Type": "AWS::ApiGateway::RestApi",
       "Properties": {
-        "Name": "dev-timeseries-service",
+        "Name": {"Ref": "Name"},
         "EndpointConfiguration": {
           "Types": [
             "EDGE"
@@ -294,12 +284,13 @@ template = """{
 template_with_missing_sub = """{
   "AWSTemplateFormatVersion": "2010-09-09",
   "Description": "AWS CloudFormation template",
+  "Parameters": {"Name": {"Type": "String"}},
   "Resources": {
     "UnknownResource": {"Type": "AWS::Cloud9::EnvironmentEC2", "Properties": {}},
     "ApiGatewayRestApi": {
       "Type": "AWS::ApiGateway::RestApi",
       "Properties": {
-        "Name": "test-api",
+        "Name": {"Ref": "Name"},
         "Description": {"Fn::Sub": "${UnknownResource}"},
         "EndpointConfiguration": {
           "Types": [
@@ -316,14 +307,23 @@ template_with_missing_sub = """{
 
 @mock_aws
 def test_simple_apigateway_with_lambda_proxy():
+    api_name = str(uuid4())
+    stack_name = str(uuid4())
     region = "us-east-1"
+
     apigw = boto3.client("apigateway", region_name=region)
     cf = boto3.client("cloudformation", region_name=region)
     awslambda = boto3.client("lambda", region_name=region)
-    cf.create_stack(StackName="teststack", TemplateBody=template)
+    cf.create_stack(
+        StackName=stack_name,
+        TemplateBody=template,
+        Parameters=[
+            {"ParameterKey": "Name", "ParameterValue": api_name},
+        ],
+    )
     #
-    cf.describe_stacks(StackName="teststack")["Stacks"]
-    resources = cf.describe_stack_resources(StackName="teststack")["StackResources"]
+    cf.describe_stacks(StackName=stack_name)["Stacks"]
+    resources = cf.describe_stack_resources(StackName=stack_name)["StackResources"]
     api_id = [
         r["PhysicalResourceId"]
         for r in resources
@@ -336,9 +336,8 @@ def test_simple_apigateway_with_lambda_proxy():
     ][0]
     #
     # Verify Rest API was created
-    api = apigw.get_rest_apis()["items"][0]
-    assert api["id"] == api_id
-    assert api["name"] == "dev-timeseries-service"
+    api = next(api for api in apigw.get_rest_apis()["items"] if api["id"] == api_id)
+    assert api["name"] == api_name
     #
     # Verify Gateway Resource was created
     paths = apigw.get_resources(restApiId=api_id)["items"]
@@ -375,10 +374,20 @@ def test_simple_apigateway_with_lambda_proxy():
 @mock_aws
 @pytest.mark.filterwarnings("ignore:Tried to parse")
 def test_apigateway_with_unknown_description():
+    api_name = str(uuid4())
+    stack_name = str(uuid4())
     region = "us-east-1"
+
     apigw = boto3.client("apigateway", region_name=region)
     cf = boto3.client("cloudformation", region_name=region)
-    cf.create_stack(StackName="teststack", TemplateBody=template_with_missing_sub)
+    cf.create_stack(
+        StackName=stack_name,
+        TemplateBody=template_with_missing_sub,
+        Parameters=[
+            {"ParameterKey": "Name", "ParameterValue": api_name},
+        ],
+    )
 
-    api = apigw.get_rest_apis()["items"][0]
+    apis = apigw.get_rest_apis()["items"]
+    api = [a for a in apis if a["name"] == api_name][0]
     assert api["description"] == "${UnknownResource}"

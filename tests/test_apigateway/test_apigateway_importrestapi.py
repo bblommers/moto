@@ -44,6 +44,7 @@ def test_import_rest_api__nested_api():
 
 
 @mock_aws
+@pytest.mark.requires_clean_slate
 def test_import_rest_api__invalid_api_creates_nothing():
     client = boto3.client("apigateway", region_name="us-west-2")
 

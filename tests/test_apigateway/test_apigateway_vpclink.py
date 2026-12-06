@@ -6,6 +6,7 @@ from moto import mock_aws
 
 
 @mock_aws
+@pytest.mark.requires_clean_slate
 def test_get_vpc_links_empty():
     client = boto3.client("apigateway", region_name="eu-west-1")
 
@@ -76,18 +77,18 @@ def test_get_vpc_links():
     )["id"]
 
     links = client.get_vpc_links()["items"]
-    assert len(links) == 1
-    assert links[0]["id"] == vpc_link_id
+    assert vpc_link_id in [link["id"] for link in links]
 
-    client.create_vpc_link(
+    vpc_link_id2 = client.create_vpc_link(
         name="vpcl2",
         description="my first vpc link",
         targetArns=["elb:target:arn"],
         tags={"key2": "value2"},
-    )
+    )["id"]
 
     links = client.get_vpc_links()["items"]
-    assert len(links) == 2
+    assert vpc_link_id in [link["id"] for link in links]
+    assert vpc_link_id2 in [link["id"] for link in links]
 
 
 @mock_aws
